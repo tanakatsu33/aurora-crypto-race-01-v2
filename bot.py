@@ -135,7 +135,11 @@ def quote(symbol):
 
 
 def rows(response, key):
-    return response if isinstance(response, list) else response[key]
+    if isinstance(response, list):
+        return response
+    if isinstance(response.get("items"), list):
+        return response["items"]
+    return response[key]
 
 
 class Bot:
@@ -216,7 +220,7 @@ class Bot:
             if str(cursor) in cursors:
                 raise ValueError("Repeated fill pagination cursor")
             cursors.add(str(cursor))
-            path = "/fills?" + urllib.parse.urlencode({"cursor": cursor})
+            path = "/fills?" + urllib.parse.urlencode({"after": cursor})
         raise ValueError("Fill pagination exceeded safety limit")
 
     def cycle(self, now):

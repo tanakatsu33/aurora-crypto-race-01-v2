@@ -45,8 +45,9 @@ It saves the public handle, returned order and receipt in `PREDICTED.json`.
 The binding order is deliberately not a race market order.
 The configured API must expose `/orders`, `/account`, `/positions`, and `/fills`.
 Responses are JSON; orders are wrapped in `order`, account may be wrapped in
-`account`, and collection responses are lists or objects named `orders`,
-`positions`, and `fills`. Fill pagination uses `next_cursor` and `cursor`;
+`account`, and collection responses are lists or objects with an `items` list
+(preferred over the legacy `orders`, `positions`, or `fills` key).
+Fill pagination passes the returned `next_cursor` as the `after` query parameter;
 fill IDs must be stable. Reconciliation queries orders by `client_order_id` and
 verifies the exact returned ID. Confirm these contracts against your venue.
 

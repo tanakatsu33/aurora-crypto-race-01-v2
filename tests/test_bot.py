@@ -13,7 +13,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from bind import API, binding_nonce
-from bot import Bot, State, behind_pace, decimal_string, ema, signal, tagged_order_id
+from bot import Bot, State, behind_pace, decimal_string, ema, rows, signal, tagged_order_id
 
 
 class HelpersTest(unittest.TestCase):
@@ -119,6 +119,59 @@ class HelpersTest(unittest.TestCase):
             finally:
                 first.lock_stream.close()
 
+    def test_rows_collection_shapes(self):
+        for key, entries in (
+                ("positions", [{"symbol": "BTC-USD", "qty": "0.001"}]),
+                ("fills", [{"id": "one", "client_order_id": "mf1.1234abcd.1"}]),
+                ("orders", [{"client_order_id": "mf1.1234abcd.1"}])):
+            for payload in (entries,
+                            {"items": entries, "has_more": False, "next_cursor": None},
+                            {key: entries},
+                            {"items": entries, key: []},
+                            {"items": None, key: entries}):
+                with self.subTest(key=key, payload=payload):
+                    self.assertEqual(rows(payload, key), entries)
+            self.assertEqual(rows({"items": [], key: entries}, key), [])
+
+    def test_positions_venue_payload(self):
+        bot = Bot.__new__(Bot)
+        bot.api = Mock()
+        bot.api.request.return_value = {
+            "items": [{"symbol": "BTC-USD", "qty": "0.001"},
+                      {"symbol": "ETH-USD", "qty": "0"}],
+            "has_more": False, "next_cursor": None}
+        self.assertEqual(bot.positions(), {"BTC-USD": D("0.001")})
+
+    def test_reconcile_venue_payload(self):
+        with tempfile.TemporaryDirectory() as directory:
+            bot = Bot.__new__(Bot)
+            bot.state = State(Path(directory) / "state.json")
+            bot.state.data["pending"] = {"client_order_id": "mf1.1234abcd.1"}
+            bot.api = Mock()
+            bot.api.request.return_value = {
+                "items": [{"client_order_id": "mf1.1234abcd.1", "status": "filled"}],
+                "has_more": False, "next_cursor": None}
+            self.assertTrue(bot.reconcile())
+            self.assertIsNone(State(bot.state.path).data["pending"])
+
+    def test_fill_pagination_guards(self):
+        bot = Bot.__new__(Bot)
+        bot.commit = "1234abcd"
+        bot.api = Mock()
+        bot.api.request.return_value = {"items": [], "has_more": True, "next_cursor": "1"}
+        with self.assertRaisesRegex(ValueError, "Repeated fill pagination cursor"):
+            bot.own_fill_count()
+        bot.api.request.return_value = {"items": [], "has_more": True, "next_cursor": None}
+        with self.assertRaisesRegex(ValueError, "no continuation cursor"):
+            bot.own_fill_count()
+        bot.api.request.reset_mock()
+        bot.api.request.side_effect = [
+            {"items": [], "has_more": True, "next_cursor": str(i)}
+            for i in range(1, 101)]
+        with self.assertRaisesRegex(ValueError, "exceeded safety limit"):
+            bot.own_fill_count()
+        self.assertEqual(bot.api.request.call_count, 100)
+
     def test_paginated_fills_are_deduplicated(self):
         bot = Bot.__new__(Bot)
         bot.commit = "1234abcd"
@@ -126,10 +179,12 @@ class HelpersTest(unittest.TestCase):
         other = {"id": "two", "client_order_id": "mf1.deadbeef.1"}
         bot.api = Mock()
         bot.api.request.side_effect = [
-            {"fills": [own, other], "next_cursor": "page two"},
-            {"fills": [own, {"id": "three", "client_order_id": "mf1.1234abcd.2"}]}]
+            {"items": [own, other], "has_more": True, "next_cursor": "123"},
+            {"items": [own, {"id": "three", "client_order_id": "mf1.1234abcd.2"}],
+             "has_more": False, "next_cursor": None}]
         self.assertEqual(bot.own_fill_count(), 2)
-        self.assertEqual(bot.api.request.call_args.args[1], "/fills?cursor=page+two")
+        self.assertEqual(bot.api.request.call_args_list[0].args, ("GET", "/fills"))
+        self.assertEqual(bot.api.request.call_args.args, ("GET", "/fills?after=123"))
 
     def test_sandbox_copy_with_offline_fixture(self):
         root = Path(__file__).resolve().parents[1]
